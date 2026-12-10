@@ -301,3 +301,47 @@ fn changes_when_lowercased(c: char) -> bool {
 fn changes_when_uppercased(c: char) -> bool {
     !core::iter::once(c).eq(c.to_uppercase())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CowUtils;
+    use proptest::prelude::*;
+    use std::{borrow::Cow, string::String};
+
+    /// Strings of a few hundred bytes, mostly of ASCII that no case mapping
+    /// changes, so that many 32-byte blocks need no closer look, with some
+    /// ASCII, Latin and Greek letters of either case (including Σ, whose
+    /// lowercase depends on the chars around it) and other chars in between.
+    fn text() -> impl Strategy<Value = String> {
+        let c = prop_oneof![
+            200 => prop::char::range(' ', '@'),
+            3 => prop::char::range('a', 'z'),
+            3 => prop::char::range('A', 'Z'),
+            2 => prop::char::range('À', 'ɏ'),
+            2 => prop::char::range('Α', 'ω'),
+            1 => any::<char>(),
+        ];
+        prop::collection::vec(c, 0..300).prop_map(|chars| chars.into_iter().collect())
+    }
+
+    /// Checks a `cow_` method against its `str` counterpart: same result,
+    /// borrowed exactly when nothing changes.
+    fn check(s: &str, cow: Cow<str>, expected: String) -> Result<(), TestCaseError> {
+        prop_assert_eq!(matches!(cow, Cow::Borrowed(_)), expected == s);
+        prop_assert_eq!(cow, expected);
+        Ok(())
+    }
+
+    proptest! {
+        #[test]
+        fn matches_std(s in text(), start in 0usize..32) {
+            // Also start within the string, for every block alignment.
+            for s in core::iter::once(&s[..]).chain(s.get(start..)) {
+                check(s, s.cow_to_lowercase(), s.to_lowercase())?;
+                check(s, s.cow_to_uppercase(), s.to_uppercase())?;
+                check(s, s.cow_to_ascii_lowercase(), s.to_ascii_lowercase())?;
+                check(s, s.cow_to_ascii_uppercase(), s.to_ascii_uppercase())?;
+            }
+        }
+    }
+}
