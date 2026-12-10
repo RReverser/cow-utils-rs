@@ -5,6 +5,7 @@
 
 extern crate alloc as std;
 
+use core::ops::Range;
 use std::{
     borrow::{Cow, ToOwned},
     string::String,
@@ -18,6 +19,10 @@ use std::{
 /// [`std::str::pattern::Pattern`], but on nightly you can enable
 /// a `"nightly"` feature and any custom types implementing
 /// [`std::str::pattern::Pattern`] will be supported as well.
+///
+/// Custom implementations of this trait are allowed, too. Indices they
+/// return are validated, so, just like with [`str::replace`], a buggy
+/// implementation can cause a panic but not undefined behaviour.
 pub trait Pattern<'s> {
     /// This will always be [`std::str::MatchIndices<'s,
     /// Self>`](std::str::MatchIndices) but we can't spell it out because it
@@ -27,6 +32,27 @@ pub trait Pattern<'s> {
 
     /// A wrapper for [`&str::match_indices`] with a given pattern.
     fn match_indices_in(self, s: &'s str) -> Self::MatchIndices;
+
+    /// Implementation detail of [`CowUtils::cow_replace`] and
+    /// [`CowUtils::cow_replacen`], not meant to be called or overridden.
+    ///
+    /// Slices `s` between matches. The default implementation validates
+    /// `range`, as custom implementations of [`Pattern::match_indices_in`]
+    /// might return invalid indices. Implementations in this crate override it
+    /// to skip the checks when the indices are guaranteed to be valid.
+    ///
+    /// # Safety
+    ///
+    /// `range` must span from the end of one match returned by
+    /// `Self::match_indices_in(s)` (or `0`) to the start of the next one (or
+    /// `s.len()`).
+    #[doc(hidden)]
+    unsafe fn __slice(s: &'s str, range: Range<usize>) -> &'s str
+    where
+        Self: Sized,
+    {
+        &s[range]
+    }
 }
 
 macro_rules! impl_pattern {
@@ -36,6 +62,15 @@ macro_rules! impl_pattern {
 
 			fn match_indices_in(self, s: &'s str) -> Self::MatchIndices {
 				s.match_indices(self)
+			}
+
+			unsafe fn __slice(s: &'s str, range: Range<usize>) -> &'s str {
+				// Safety: `range` lies between matches returned by
+				// `str::match_indices`, which is backed by a
+				// `std::str::pattern::Searcher`, an `unsafe trait` that guarantees
+				// returned matches are in order, non-overlapping and lie on char
+				// boundaries of `s`. `str::replace` relies on the same guarantee.
+				unsafe { s.get_unchecked(range) }
 			}
 		}
 	};
@@ -82,22 +117,41 @@ pub trait CowUtils<'s> {
     fn cow_to_uppercase(self) -> Self::Output;
 }
 
-unsafe fn cow_replace<'s>(
+/// Replaces first `count` (or all, if `None`) matches of `pattern` in `src`
+/// with `to`.
+fn cow_replace<'s, P: Pattern<'s>>(
     src: &'s str,
-    match_indices: impl Iterator<Item = (usize, &'s str)>,
+    pattern: P,
     to: &str,
+    count: Option<usize>,
 ) -> Cow<'s, str> {
-    let mut result = Cow::default();
-    let mut last_start = 0;
-    for (index, matched) in match_indices {
-        result += src.get_unchecked(last_start..index);
-        if !to.is_empty() {
-            result.to_mut().push_str(to);
+    fn replace_matches<'s, P: Pattern<'s>, I: Iterator<Item = (usize, &'s str)>>(
+        src: &'s str,
+        match_indices: I,
+        to: &str,
+    ) -> Cow<'s, str> {
+        let mut result = Cow::default();
+        let mut last_end = 0;
+        for (index, matched) in match_indices {
+            // Safety: the range spans from the end of the previous match (or
+            // `0`) to the start of this one.
+            result += unsafe { P::__slice(src, last_end..index) };
+            if !to.is_empty() {
+                result.to_mut().push_str(to);
+            }
+            last_end = index + matched.len();
         }
-        last_start = index + matched.len();
+        // Safety: the range spans from the end of the last match (or `0`) to
+        // `src.len()`.
+        result += unsafe { P::__slice(src, last_end..src.len()) };
+        result
     }
-    result += src.get_unchecked(last_start..);
-    result
+
+    let match_indices = pattern.match_indices_in(src);
+    match count {
+        Some(count) => replace_matches::<P, _>(src, match_indices.take(count), to),
+        None => replace_matches::<P, _>(src, match_indices, to),
+    }
 }
 
 impl<'s> CowUtils<'s> for &'s str {
@@ -116,7 +170,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// assert_matches!("$a$b$".cow_replace("$", ""), Cow::Owned(s) if s == "ab");
     /// ```
     fn cow_replace(self, pattern: impl Pattern<'s>, to: &str) -> Self::Output {
-        unsafe { cow_replace(self, pattern.match_indices_in(self), to) }
+        cow_replace(self, pattern, to, None)
     }
 
     /// This is similar to [`str::replacen`](https://doc.rust-lang.org/std/primitive.str.html#method.replacen), but returns
@@ -133,7 +187,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// assert_matches!("abc".cow_replacen("b", "d", 1), Cow::Owned(s) if s == "adc");
     /// ```
     fn cow_replacen(self, pattern: impl Pattern<'s>, to: &str, count: usize) -> Self::Output {
-        unsafe { cow_replace(self, pattern.match_indices_in(self).take(count), to) }
+        cow_replace(self, pattern, to, Some(count))
     }
 
     /// This is similar to [`str::to_ascii_lowercase`](https://doc.rust-lang.org/std/primitive.str.html#method.to_ascii_lowercase), but returns
