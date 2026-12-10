@@ -6,10 +6,8 @@
 extern crate alloc as std;
 
 use core::ops::Range;
-use std::{
-    borrow::{Cow, ToOwned},
-    string::String,
-};
+use std::{borrow::Cow, string::String};
+use wide::{u8x32, AlignTo};
 
 /// This trait is a shim for the required functionality
 /// normally provided directly by [`std::str::pattern::Pattern`]
@@ -202,14 +200,8 @@ impl<'s> CowUtils<'s> for &'s str {
     /// assert_matches!("AbCd".cow_to_ascii_lowercase(), Cow::Owned(s) if s == "abcd");
     /// ```
     fn cow_to_ascii_lowercase(self) -> Self::Output {
-        match self.as_bytes().iter().position(u8::is_ascii_uppercase) {
-            Some(pos) => {
-                let mut output = self.to_owned();
-                // We already know position of the first uppercase char,
-                // so no need to rescan the part before it.
-                unsafe { output.get_unchecked_mut(pos..) }.make_ascii_lowercase();
-                Cow::Owned(output)
-            }
+        match first_change(self, b'A', |_| false) {
+            Some((before, _)) => Cow::Owned(convert_after(self, before, str::make_ascii_lowercase)),
             None => Cow::Borrowed(self),
         }
     }
@@ -227,15 +219,13 @@ impl<'s> CowUtils<'s> for &'s str {
     /// assert_matches!("ᾈ".cow_to_lowercase(), Cow::Owned(s) if s == "ᾀ");
     /// ```
     fn cow_to_lowercase(self) -> Self::Output {
-        // `str::to_lowercase` has a tricky edgecase with handling of Σ.
-        // We could optimise this by duplicating some code from stdlib,
-        // but it wouldn't be particularly clean, so for now just check
-        // if the string contains any uppercase char and let
-        // `str::to_lowercase` rescan it again.
-        if self.chars().any(changes_when_lowercased) {
-            Cow::Owned(self.to_lowercase())
-        } else {
-            Cow::Borrowed(self)
+        // Converting only the part after the first change was slower in
+        // benchmarks than letting `str::to_lowercase` rescan all of it, and
+        // `str::to_lowercase` needs the part before a Σ to tell whether it
+        // ends a word anyway.
+        match first_change(self, b'A', changes_when_lowercased) {
+            Some(_) => Cow::Owned(self.to_lowercase()),
+            None => Cow::Borrowed(self),
         }
     }
 
@@ -251,14 +241,8 @@ impl<'s> CowUtils<'s> for &'s str {
     /// assert_matches!("AbCd".cow_to_ascii_uppercase(), Cow::Owned(s) if s == "ABCD");
     /// ```
     fn cow_to_ascii_uppercase(self) -> Self::Output {
-        match self.as_bytes().iter().position(u8::is_ascii_lowercase) {
-            Some(pos) => {
-                let mut output = self.to_owned();
-                // We already know position of the first lowercase char,
-                // so no need to rescan the part before it.
-                unsafe { output.get_unchecked_mut(pos..) }.make_ascii_uppercase();
-                Cow::Owned(output)
-            }
+        match first_change(self, b'a', |_| false) {
+            Some((before, _)) => Cow::Owned(convert_after(self, before, str::make_ascii_uppercase)),
             None => Cow::Borrowed(self),
         }
     }
@@ -276,22 +260,79 @@ impl<'s> CowUtils<'s> for &'s str {
     /// assert_matches!("ᾈ".cow_to_uppercase(), Cow::Owned(s) if s == "ἈΙ");
     /// ```
     fn cow_to_uppercase(self) -> Self::Output {
-        match self.find(changes_when_uppercased) {
-            Some(pos) => {
-                let mut output = String::with_capacity(self.len());
-                // We already know position of the first lowercase char,
-                // so no need to rescan the part before it - just copy it.
-                output.push_str(unsafe { self.get_unchecked(..pos) });
-                output.extend(
-                    unsafe { self.get_unchecked(pos..) }
-                        .chars()
-                        .flat_map(char::to_uppercase),
-                );
-                Cow::Owned(output)
-            }
+        // Converting only the part after the first change was slower in
+        // benchmarks than letting `str::to_uppercase` rescan all of it.
+        match first_change(self, b'a', changes_when_uppercased) {
+            Some(_) => Cow::Owned(self.to_uppercase()),
             None => Cow::Borrowed(self),
         }
     }
+}
+
+/// Copies `s` and converts the copy in place after `before`, a prefix of `s`
+/// that needs no changes.
+fn convert_after(s: &str, before: &str, convert: impl Fn(&mut str)) -> String {
+    let mut output = String::from(s);
+    convert(&mut output[before.len()..]);
+    output
+}
+
+/// Splits `s` before the first char that a case mapping would change.
+///
+/// The ASCII chars it changes are the 26 letters from `first_ascii`, and
+/// `changes` checks the non-ASCII ones.
+fn first_change(s: &str, first_ascii: u8, changes: impl Fn(char) -> bool) -> Option<(&str, &str)> {
+    // Checks a 32-byte block (one AVX2 register) starting at byte `start`
+    // of `s`, with one branch for the common case where all bytes are ASCII
+    // and unchanged.
+    let check_block = |start: usize, block: u8x32| {
+        // Lanes with changing ASCII letters are all ones, and those with
+        // non-ASCII bytes have the top bit set, so check top bits of both.
+        let ascii_changes = (block - u8x32::splat(first_ascii)).simd_lt(26);
+        if !(ascii_changes | block).any() {
+            return None;
+        }
+        let ascii_changes = ascii_changes.to_bitmask();
+        // Check each non-ASCII char at its UTF-8 lead byte, but only those
+        // before the first changing ASCII char.
+        let mut lead_bytes = block.simd_gt(0xBF).to_bitmask();
+        if ascii_changes != 0 {
+            lead_bytes &= (1 << ascii_changes.trailing_zeros()) - 1;
+        }
+        while lead_bytes != 0 {
+            let split = s.split_at_checked(start + lead_bytes.trailing_zeros() as usize);
+            if let Some((_, after)) = split {
+                if after.chars().next().is_some_and(&changes) {
+                    return split;
+                }
+            }
+            // Clear the lowest set bit.
+            lead_bytes &= lead_bytes - 1;
+        }
+        if ascii_changes != 0 {
+            return s.split_at_checked(start + ascii_changes.trailing_zeros() as usize);
+        }
+        None
+    };
+    // Pads bytes before and after the aligned blocks with zeros, which are
+    // ASCII and unchanged.
+    let padded = |bytes: &[u8]| {
+        let mut block = [0; 32];
+        for (to, from) in block.iter_mut().zip(bytes) {
+            *to = *from;
+        }
+        u8x32::from(block)
+    };
+    let (head, blocks, tail) = u8x32::simd_align_to(s.as_bytes());
+    let tail_start = s.len() - tail.len();
+    check_block(0, padded(head))
+        .or_else(|| {
+            blocks
+                .iter()
+                .enumerate()
+                .find_map(|(i, &block)| check_block(head.len() + i * 32, block))
+        })
+        .or_else(|| check_block(tail_start, padded(tail)))
 }
 
 fn changes_when_lowercased(c: char) -> bool {

@@ -22,3 +22,6 @@ harness = false
 [features]
 default = []
 nightly = []
+
+[dependencies]
+wide = "1.7.1"
