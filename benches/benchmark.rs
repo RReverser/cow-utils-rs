@@ -1,5 +1,5 @@
 use cow_utils::CowUtils;
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::borrow::Cow;
 
 fn bench_replace(c: &mut Criterion) {

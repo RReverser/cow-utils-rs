@@ -7,7 +7,7 @@ extern crate alloc as std;
 
 use core::ops::Range;
 use std::{borrow::Cow, string::String};
-use wide::{u8x32, AlignTo};
+use wide::{AlignTo, u8x32};
 
 /// This trait is a shim for the required functionality
 /// normally provided directly by [`std::str::pattern::Pattern`]
@@ -159,7 +159,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// a slice of the original string when possible:
     /// ```
     /// # use cow_utils::CowUtils;
-    /// # use assert_matches::assert_matches;
+    /// # use std::assert_matches;
     /// # use std::borrow::Cow;
     /// assert_matches!("abc".cow_replace("def", "ghi"), Cow::Borrowed("abc"));
     /// assert_matches!("$$str$$".cow_replace("$", ""), Cow::Borrowed("str"));
@@ -175,7 +175,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// a slice of the original string when possible:
     /// ```
     /// # use cow_utils::CowUtils;
-    /// # use assert_matches::assert_matches;
+    /// # use std::assert_matches;
     /// # use std::borrow::Cow;
     /// assert_matches!("abc".cow_replacen("def", "ghi", 10), Cow::Borrowed("abc"));
     /// assert_matches!("$$str$$".cow_replacen("$", "", 2), Cow::Borrowed("str$$"));
@@ -192,7 +192,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// original slice when possible:
     /// ```
     /// # use cow_utils::CowUtils;
-    /// # use assert_matches::assert_matches;
+    /// # use std::assert_matches;
     /// # use std::borrow::Cow;
     /// assert_matches!("abcd123".cow_to_ascii_lowercase(), Cow::Borrowed("abcd123"));
     /// assert_matches!("ὀδυσσεύς".cow_to_ascii_lowercase(), Cow::Borrowed("ὀδυσσεύς"));
@@ -210,7 +210,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// original slice when possible:
     /// ```
     /// # use cow_utils::CowUtils;
-    /// # use assert_matches::assert_matches;
+    /// # use std::assert_matches;
     /// # use std::borrow::Cow;
     /// assert_matches!("abcd123".cow_to_lowercase(), Cow::Borrowed("abcd123"));
     /// assert_matches!("ὀδυσσεύς".cow_to_lowercase(), Cow::Borrowed("ὀδυσσεύς"));
@@ -233,7 +233,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// original slice when possible:
     /// ```
     /// # use cow_utils::CowUtils;
-    /// # use assert_matches::assert_matches;
+    /// # use std::assert_matches;
     /// # use std::borrow::Cow;
     /// assert_matches!("ABCD123".cow_to_ascii_uppercase(), Cow::Borrowed("ABCD123"));
     /// assert_matches!("ὈΔΥΣΣΕΎΣ".cow_to_ascii_uppercase(), Cow::Borrowed("ὈΔΥΣΣΕΎΣ"));
@@ -251,7 +251,7 @@ impl<'s> CowUtils<'s> for &'s str {
     /// original slice when possible:
     /// ```
     /// # use cow_utils::CowUtils;
-    /// # use assert_matches::assert_matches;
+    /// # use std::assert_matches;
     /// # use std::borrow::Cow;
     /// assert_matches!("ABCD123".cow_to_uppercase(), Cow::Borrowed("ABCD123"));
     /// assert_matches!("ὈΔΥΣΣΕΎΣ".cow_to_uppercase(), Cow::Borrowed("ὈΔΥΣΣΕΎΣ"));
@@ -301,10 +301,10 @@ fn first_change(s: &str, first_ascii: u8, changes: impl Fn(char) -> bool) -> Opt
         }
         while lead_bytes != 0 {
             let split = s.split_at_checked(start + lead_bytes.trailing_zeros() as usize);
-            if let Some((_, after)) = split {
-                if after.chars().next().is_some_and(&changes) {
-                    return split;
-                }
+            if let Some((_, after)) = split
+                && after.chars().next().is_some_and(&changes)
+            {
+                return split;
             }
             // Clear the lowest set bit.
             lead_bytes &= lead_bytes - 1;
