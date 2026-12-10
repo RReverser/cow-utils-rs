@@ -87,7 +87,7 @@ const _: () = {
 };
 
 #[cfg(feature = "nightly")]
-impl_pattern!(P where P: std::str::pattern::Pattern<'s>);
+impl_pattern!(P where P: std::str::pattern::Pattern);
 
 /// Some [`str`] methods perform destructive transformations and so
 /// return [`String`] even when no modification is necessary.
